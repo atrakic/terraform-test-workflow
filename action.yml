@@ -1,0 +1,145 @@
+name: Terraform Test Workflow
+description: Lint, format-check, test, and scan Terraform code
+author: atrakic
+
+branding:
+  icon: check-circle
+  color: gray-dark
+
+inputs:
+  working_directory:
+    description: Working directory containing the Terraform configuration
+    required: false
+    default: .
+  tflint_enabled:
+    description: Whether to run TFLint
+    required: false
+    default: "true"
+  tflint_version:
+    description: Version of TFLint to install
+    required: false
+    default: v0.52.0
+  tflint_minimum_failure_severity:
+    description: Minimum TFLint severity that causes the action to fail
+    required: false
+    default: error
+  tflint_args:
+    description: Additional arguments passed to TFLint
+    required: false
+    default: ""
+  terraform_version:
+    description: Terraform version or constraint to install
+    required: false
+    default: "~>1.0"
+  terraform_fmt_enabled:
+    description: Whether to run terraform fmt
+    required: false
+    default: "true"
+  terraform_fmt_check:
+    description: Whether terraform fmt differences should cause the action to fail
+    required: false
+    default: "false"
+  terraform_test_enabled:
+    description: Whether to run terraform test
+    required: false
+    default: "true"
+  terraform_test_args:
+    description: Additional arguments passed to terraform test
+    required: false
+    default: ""
+  terraform_security_test_enabled:
+    description: Whether to run the Checkov security scan
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Cache TFLint plugins
+      if: inputs.tflint_enabled == 'true'
+      uses: actions/cache@v5
+      with:
+        path: ~/.tflint.d/plugins
+        key: tflint-${{ runner.os }}-${{ hashFiles(format('{0}/.tflint.hcl', inputs.working_directory)) }}
+
+    - name: Setup TFLint
+      if: inputs.tflint_enabled == 'true'
+      uses: terraform-linters/setup-tflint@v6
+      with:
+        tflint_version: ${{ inputs.tflint_version }}
+
+    - name: Initialize TFLint
+      if: inputs.tflint_enabled == 'true'
+      shell: bash
+      run: tflint --init
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      working-directory: ${{ inputs.working_directory }}
+
+    - name: Run TFLint
+      if: inputs.tflint_enabled == 'true'
+      shell: bash
+      run: tflint -f compact --minimum-failure-severity=${{ inputs.tflint_minimum_failure_severity }} --recursive ${{ inputs.tflint_args }}
+      working-directory: ${{ inputs.working_directory }}
+
+    - name: Setup Terraform
+      if: inputs.terraform_fmt_enabled == 'true' || inputs.terraform_test_enabled == 'true'
+      uses: hashicorp/setup-terraform@v4
+      with:
+        terraform_version: ${{ inputs.terraform_version }}
+
+    - name: Run terraform fmt
+      if: inputs.terraform_fmt_enabled == 'true'
+      shell: bash
+      run: terraform fmt -check=${{ inputs.terraform_fmt_check }} -write=false -recursive
+      working-directory: ${{ inputs.working_directory }}
+
+    - name: Create Terraform plugin cache
+      if: inputs.terraform_test_enabled == 'true'
+      shell: bash
+      run: mkdir -p "${{ github.workspace }}/.terraform.d/plugin-cache"
+
+    - name: Cache Terraform providers
+      if: inputs.terraform_test_enabled == 'true'
+      uses: actions/cache@v5
+      env:
+        TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+      with:
+        path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+        key: terraform-providers-${{ runner.os }}-${{ inputs.working_directory }}-${{ hashFiles(format('{0}/**/versions.tf', inputs.working_directory)) }}
+        restore-keys: |
+          terraform-providers-${{ runner.os }}-${{ inputs.working_directory }}-
+          terraform-providers-${{ runner.os }}-
+
+    - name: Initialize Terraform
+      if: inputs.terraform_test_enabled == 'true'
+      shell: bash
+      run: terraform init -backend=false
+      env:
+        TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+        TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: "true"
+      working-directory: ${{ inputs.working_directory }}
+
+    - name: Run terraform test
+      if: inputs.terraform_test_enabled == 'true'
+      shell: bash
+      run: terraform test ${{ inputs.terraform_test_args }}
+      env:
+        TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
+        TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: "true"
+      working-directory: ${{ inputs.working_directory }}
+
+    - name: Run Checkov
+      if: inputs.terraform_security_test_enabled == 'true'
+      uses: bridgecrewio/checkov-action@master
+      with:
+        directory: ${{ inputs.working_directory }}
+        framework: terraform
+        quiet: true
+
+    - name: Upload Checkov SARIF
+      if: (success() || failure()) && inputs.terraform_security_test_enabled == 'true'
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: results.sarif
+        category: checkov
