@@ -57,7 +57,7 @@ runs:
   steps:
     - name: Cache TFLint plugins
       if: inputs.tflint_enabled == 'true'
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       with:
         path: ~/.tflint.d/plugins
         key: tflint-${{ runner.os }}-${{ hashFiles(format('{0}/.tflint.hcl', inputs.working_directory)) }}
@@ -101,7 +101,7 @@ runs:
 
     - name: Cache Terraform providers
       if: inputs.terraform_test_enabled == 'true'
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       env:
         TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform.d/plugin-cache
       with:
